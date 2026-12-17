@@ -94,6 +94,25 @@ fn expand_badge_target_line(active: &ActiveFileDiffContext, inline: bool) -> usi
     }
 }
 
+/// The latest prompt was sent but the model has not started answering it yet
+/// (request queued or the model busy elsewhere): drawn gray until output starts.
+pub(crate) fn awaiting_first_output(app: &dyn TuiState) -> bool {
+    let waiting = match app.status() {
+        ProcessingStatus::Sending => true,
+        ProcessingStatus::Connecting(phase) => {
+            !matches!(phase, crate::message::ConnectionPhase::Streaming)
+        }
+        _ => false,
+    };
+    waiting
+        && app
+            .display_messages()
+            .iter()
+            .rev()
+            .find(|m| matches!(m.role.as_str(), "user" | "assistant" | "tool"))
+            .is_some_and(|m| m.role == "user")
+}
+
 fn lower_bound(values: &[usize], target: usize) -> usize {
     values.partition_point(|&v| v < target)
 }
@@ -318,6 +337,20 @@ pub(super) fn draw_messages(
         .collect();
 
     let mut visible_lines = prepared.materialize_line_slice(scroll, visible_end);
+    if awaiting_first_output(app)
+        && let (Some(&start), Some(&end)) = (
+            prepared.wrapped_user_prompt_starts.last(),
+            prepared.wrapped_user_prompt_ends.last(),
+        )
+    {
+        for abs_idx in start.max(scroll)..end.min(visible_end) {
+            if let Some(line) = visible_lines.get_mut(abs_idx - scroll) {
+                for span in &mut line.spans {
+                    span.style = span.style.fg(dim_color());
+                }
+            }
+        }
+    }
     let stability_hash = super::viewport_stability_hash(
         &visible_lines,
         &visible_user_indices,
